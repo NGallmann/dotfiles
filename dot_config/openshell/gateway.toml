@@ -1,0 +1,22 @@
+# NVIDIA OpenShell gateway on this client: agent sandboxes run as libkrun
+# microVMs instead of containers.
+#
+# Diff only: every key below differs from the package default
+# (`/usr/share/openshell-gateway/gateway.toml.default`, which pins
+# `compute_driver = "podman"`); do not restate defaults here.
+# Reference: https://github.com/NVIDIA/OpenShell/blob/main/deploy/rpm/CONFIGURATION.md
+# The package version is pinned in `dot_config/bootstrap/install.yaml`.
+
+[openshell]
+version = 2
+
+[openshell.gateway]
+# The VM driver is never auto-detected (autodetect order is kubernetes, podman,
+# docker), so it has to be pinned. Requires /dev/kvm and `kvm` group membership;
+# the bootstrap adds the group, a fresh login makes it effective.
+compute_driver = "vm"
+
+[openshell.drivers.vm]
+# Per-sandbox sizing. This driver ignores the CLI's --cpu/--memory flags.
+vcpus = 4
+mem_mib = 8192

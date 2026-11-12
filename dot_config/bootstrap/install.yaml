@@ -128,6 +128,116 @@
       register: pi_managed
       changed_when: "'installed-managed-pi' in pi_managed.stdout"
 
+# NVIDIA OpenShell. Upstream publishes no apt repository: the only Linux
+# artifacts are standalone .deb files on GitHub Releases, so nothing upgrades
+# this automatically. Bump deliberately: read the release notes, then update the
+# version AND its sha256 from that release's openshell-checksums-sha256.txt.
+# Gateway config (VM driver, per-sandbox sizing) is chezmoi-managed in
+# dot_config/openshell/.
+- name: Install NVIDIA OpenShell with the microVM compute driver
+  when: linux
+  vars:
+    openshell_version: "0.1.8"
+    openshell_deb_sha256: "b3339527085d9b44afc0d5e4f835c2d34e44e33d0b67d6a4cac9d96f25a656b1"
+    # The asset name carries upstream's Debian revision suffix (`-1`); a release
+    # that changes the revision changes this name here.
+    openshell_deb_name: "openshell_{{ openshell_version }}-1_amd64.deb"
+    openshell_deb_path: "/var/cache/{{ openshell_deb_name }}"
+  block:
+    - name: Check that the kernel exposes /dev/kvm
+      stat:
+        path: /dev/kvm
+      register: openshell_kvm
+
+    - name: Require KVM for the microVM driver
+      assert:
+        that:
+          - openshell_kvm.stat.exists
+        fail_msg: >-
+          OpenShell sandboxes are libkrun microVMs and need /dev/kvm. Enable
+          VT-x/AMD-V in the firmware first.
+
+    - name: Read the installed OpenShell version
+      command:
+        argv:
+          - dpkg-query
+          - "-W"
+          - "-f=${Version}"
+          - openshell
+      register: openshell_installed
+      changed_when: false
+      failed_when: false
+
+    - name: Download the pinned OpenShell package
+      become: true
+      get_url:
+        url: >-
+          https://github.com/NVIDIA/OpenShell/releases/download/v{{ openshell_version }}/{{ openshell_deb_name }}
+        dest: "{{ openshell_deb_path }}"
+        checksum: "sha256:{{ openshell_deb_sha256 }}"
+        mode: "0644"
+      when: openshell_installed.stdout != (openshell_version ~ '-1')
+
+    - name: Install the pinned OpenShell package
+      become: true
+      apt:
+        deb: "{{ openshell_deb_path }}"
+      when: openshell_installed.stdout != (openshell_version ~ '-1')
+
+    - name: Ensure the kvm group exists
+      become: true
+      group:
+        name: kvm
+        state: present
+
+    - name: Add the user to the kvm group
+      become: true
+      user:
+        name: "{{ ansible_facts['user_id'] }}"
+        groups: kvm
+        append: true
+
+    - name: Keep the gateway user service running without a login session
+      become: true
+      command: loginctl enable-linger {{ ansible_facts['user_id'] }}
+      args:
+        creates: /var/lib/systemd/linger/{{ ansible_facts['user_id'] }}
+
+    - name: Read the supplementary groups of this session
+      command: id -nG
+      register: openshell_session_groups
+      changed_when: false
+
+    # Needed to export `--from <image>` through the local Podman API.
+    - name: Enable the Podman socket
+      systemd:
+        scope: user
+        name: podman.socket
+        enabled: true
+        state: started
+
+    - name: Enable the OpenShell gateway user service
+      systemd:
+        scope: user
+        name: openshell-gateway
+        enabled: true
+
+    - name: Start the OpenShell gateway user service
+      systemd:
+        scope: user
+        name: openshell-gateway
+        state: started
+      when: "'kvm' in openshell_session_groups.stdout.split()"
+
+    # The user manager inherits groups at login, so a fresh membership is not
+    # visible to systemctl --user until the next session.
+    - name: Report the pending re-login
+      debug:
+        msg: >-
+          kvm group is not effective in this session yet. Log out and back in,
+          then run: systemctl --user start openshell-gateway
+      when: "'kvm' not in openshell_session_groups.stdout.split()"
+
 # - name: Install Snap packages
 #   snap:
 #     name:

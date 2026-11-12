@@ -115,6 +115,48 @@ with `git-mgmt clone`, so the checkout uses the git-mgmt tree.
 it ahead of `~/.pi/agent/bin`. The wrapper executes the managed launcher, so
 `pi update` and `pi update --extensions` still reach Pi.
 
+## NVIDIA OpenShell
+
+Sandboxes on this client run as libkrun microVMs. Upstream publishes **no apt
+repository**: the only Linux artifacts are standalone `.deb` files on GitHub
+Releases, so `apt upgrade` never updates OpenShell. The version is pinned in
+`dot_config/bootstrap/install.yaml` and bumped by hand.
+
+| Item | Value |
+|------|-------|
+| Source | `https://github.com/NVIDIA/OpenShell/releases` |
+| Pinned version | **0.1.8** (`install.yaml`, `openshell_version`) |
+| Package digest | `sha256:b3339527…f25a656b1` (same file, `openshell_deb_sha256`) |
+| Gateway config | chezmoi: `dot_config/openshell/gateway.toml` (VM driver, sizing) |
+| Runtime env | chezmoi: `dot_config/openshell/gateway.env` (telemetry off) |
+
+Bump deliberately: read the release notes, then update *both* the version and
+the digest from that release's `openshell-checksums-sha256.txt` in the same
+commit. Nothing polls GitHub, so a stale pin stays until the next edit.
+
+```bash
+curl -sL https://github.com/NVIDIA/OpenShell/releases/download/v<ver>/openshell-checksums-sha256.txt \
+  | grep amd64.deb
+```
+
+Gotchas:
+
+- The microVM driver is never auto-detected (autodetect is Kubernetes, Podman,
+  Docker), so `compute_driver = "vm"` must stay pinned in `gateway.toml`.
+- Sandboxes need `/dev/kvm`. The bootstrap adds the user to `kvm` and enables
+  linger, but the user manager only sees the new group after a fresh login.
+- The first `sandbox create` builds the bootstrap rootfs and is slow; image
+  export for `sandbox create --from` goes through the Podman socket that the
+  bootstrap enables.
+- Gateway TLS is auto-generated local mTLS under `~/.local/state/openshell/tls`.
+  Delete that directory and restart the unit to rotate it.
+
+```bash
+systemctl --user status openshell-gateway
+journalctl --user -u openshell-gateway -f
+openshell-gateway config preflight --path ~/.config/openshell/gateway.toml
+```
+
 ## Useful Commands
 
 Inspect pending changes:
